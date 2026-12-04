@@ -19,7 +19,7 @@ export function updateFormulaRelease(raw, version, sha256) {
     .replace(url, `brewtui-bar-${version}.tgz`)
     .replace(sha, `$1"${sha256}"`);
   if (previous !== version) {
-    updated = updated.replace(/^\s*revision \d+[^\S\n]*\n/m, '\n');
+    updated = updated.replace(/^[ \t]*revision \d+[ \t]*\r?\n/m, '');
   }
   return updated;
 }

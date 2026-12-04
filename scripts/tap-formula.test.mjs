@@ -28,7 +28,7 @@ test('a new upstream version resets the packaging revision', () => {
   const updated = updateFormulaRelease(formula, '5.2.6', sha);
   assert.match(updated, /brewtui-bar-5\.2\.6\.tgz/);
   assert.doesNotMatch(updated, /revision/);
-  assert.match(updated, /depends_on "node"/);
+  assert.match(updated, /license "MIT"\n\n  depends_on "node"/);
 });
 
 test('formulae without a revision stay without one', () => {
