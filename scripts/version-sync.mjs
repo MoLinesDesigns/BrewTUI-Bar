@@ -27,6 +27,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { updateFormulaRelease } from './tap-formula.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_PKG = resolve(__dirname, '..', 'package.json');
@@ -45,7 +46,6 @@ const VERSION_FIELD = /^(\s*"version"\s*:\s*)"[^"]+"/m;
 const CASK_VERSION = /^(\s*version\s+)"([^"]+)"/m;
 const CASK_SHA = /^(\s*sha256\s+)"([^"]+)"/m;
 const FORMULA_URL = /brewtui-bar-(\d+\.\d+\.\d+)\.tgz/;
-const FORMULA_SHA = /^(\s*sha256\s+)"([^"]+)"/m;
 
 const readVersion = (path) => JSON.parse(readFileSync(path, 'utf8')).version;
 const readIf = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
@@ -241,10 +241,10 @@ if (command === 'sync-tap') {
   console.log(`  cask    ${asset.sha}  (${(asset.bytes / 1e6).toFixed(1)} MB)`);
   console.log(`  formula ${tarball.sha}  (${(tarball.bytes / 1e6).toFixed(1)} MB)`);
 
+  const formula = updateFormulaRelease(readFileSync(FORMULA, 'utf8'), version, tarball.sha);
   patch(CASK, CASK_VERSION, `$1"${version}"`, 'la línea version');
   patch(CASK, CASK_SHA, `$1"${asset.sha}"`, 'la línea sha256');
-  patch(FORMULA, FORMULA_URL, `brewtui-bar-${version}.tgz`, 'la URL del tarball');
-  patch(FORMULA, FORMULA_SHA, `$1"${tarball.sha}"`, 'la línea sha256');
+  writeFileSync(FORMULA, formula);
 
   console.log('');
   console.log(`✓ Tap actualizado a ${version}:`);
