@@ -1,6 +1,6 @@
 {
   "name": "brewtui-bar",
-  "version": "5.2.6",
+  "version": "5.2.7",
   "private": true,
   "description": "Native macOS menu bar companion for BrewTUI-Bar.",
   "type": "module",
