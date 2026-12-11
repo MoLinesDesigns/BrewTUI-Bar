@@ -4,9 +4,12 @@ struct PopoverView: View {
     let appState: AppState
     let scheduler: SchedulerService
     let badgePreferences: BadgePreferences
+    var autoInstallReportHeightLimit: CGFloat = 240
+    var onAutoInstallReportHeightChange: ((CGFloat) -> Void)?
 
     @State private var showSettings = false
     @State private var showNewPackages = false
+    @State private var autoInstallReportHeight: CGFloat = 48
     /// Dispara la animación del check "al día" cada vez que se despliega el
     /// popover. El hostingController se recrea en cada apertura (ver
     /// AppDelegate.togglePopover), así que `@State` arranca en false y el
@@ -64,6 +67,10 @@ struct PopoverView: View {
                 if showsFreeFunnel {
                     freeTierView
                 } else {
+                    if appState.isAutoInstalling || !appState.automaticallyUpdatedPackages.isEmpty || !appState.autoInstallFailures.isEmpty {
+                        autoInstallReport
+                    }
+
                     if let message = appState.lastActionMessage {
                         lastActionBanner(message)
                             .padding(.horizontal, CrystalGlass.Spacing.md)
@@ -104,7 +111,7 @@ struct PopoverView: View {
                         OutdatedListView(appState: appState)
                     }
 
-                    if !appState.errorServices.isEmpty || appState.servicesError != nil {
+                    if !appState.errorServices.isEmpty || appState.visibleServicesCheckError != nil {
                         servicesErrorView
                             .padding(.horizontal, CrystalGlass.Spacing.md)
                             .padding(.vertical, 6)
@@ -605,13 +612,72 @@ struct PopoverView: View {
         }
     }
 
+    private var autoInstallReport: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: CrystalGlass.Spacing.sm) {
+                if appState.isAutoInstalling {
+                    HStack(spacing: CrystalGlass.Spacing.sm) {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        Text("Installing updates automatically…")
+                    }
+                    .accessibilityAddTraits(.isHeader)
+                }
+                if !appState.automaticallyUpdatedPackages.isEmpty {
+                    Label("Automatically updated packages", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(appState.automaticallyUpdatedPackages, id: \.qualifiedName) { package in
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(package.name)
+                            Spacer(minLength: 8)
+                            Text(package.currentVersion).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                if !appState.autoInstallFailures.isEmpty {
+                    Label("Updates that could not be installed", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(BrewTUIBarTheme.critical(highContrast: colorSchemeContrast == .increased))
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(appState.autoInstallFailures, id: \.self) { failure in
+                        Text(failure).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(CrystalGlass.Spacing.md)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                autoInstallReportHeight = ceil(height)
+                onAutoInstallReportHeightChange?(autoInstallReportHeight)
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(autoInstallReportHeight, autoInstallReportHeightLimit))
+        .onAppear { onAutoInstallReportHeightChange?(autoInstallReportHeight) }
+        .onDisappear { onAutoInstallReportHeightChange?(0) }
+    }
+
     private var servicesErrorView: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label("Service Errors", systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(BrewTUIBarTheme.accent(highContrast: colorSchemeContrast == .increased))
-                .accessibilityAddTraits(.isHeader)
-            if let servicesError = appState.servicesError {
+            HStack {
+                Label("Service Errors", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(BrewTUIBarTheme.accent(highContrast: colorSchemeContrast == .increased))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button {
+                    appState.dismissServiceErrors()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(CrystalGlass.secondaryText)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(String(localized: "Dismiss service errors"))
+                .help(String(localized: "Dismiss service errors"))
+            }
+            if let servicesError = appState.visibleServicesCheckError {
                 Text(servicesError)
                     .font(.caption2)
                     .foregroundStyle(BrewTUIBarTheme.critical(highContrast: colorSchemeContrast == .increased))

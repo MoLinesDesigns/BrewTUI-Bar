@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PLAYGROUNDS"] == "1" ||
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     private static let didAutoRegisterLoginItemKey = "didAutoRegisterLoginItem"
+    private static let popoverSize = NSSize(width: 340, height: 420)
 
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var tLayerVisible = true
     private var launchTask: Task<Void, Never>?
     private var hostingController: NSHostingController<LocalizedContent<PopoverView>>?
+    private var popoverPresentationID: UUID?
     // Red de seguridad sobre `.transient`: en algunos escenarios (popover con
     // foco forzado vía `makeKey()`, tasks largos corriendo, sheet de Settings
     // dejando foco residual) el cierre automático en click fuera no dispara.
@@ -397,7 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func setupPopover() {
         popover = NSPopover()
         popover.appearance = appearancePreferences.mode.appearance
-        popover.contentSize = NSSize(width: 340, height: 420)
+        popover.contentSize = Self.popoverSize
         popover.behavior = .transient
         // Delegate is required to learn about `.transient` auto-closes
         // (click outside, focus loss) — without it `clickOutsideMonitor`
@@ -423,7 +425,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     /// indicator off entirely and lose the signal. When we don't animate we
     /// fall back to a static count badge, the same treatment CVE and sync get.
     private func shouldAnimateOutdatedIndicator() -> Bool {
-        shouldShowOutdatedIndicator() && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard shouldShowOutdatedIndicator(), !showsAutoInstallIcon,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return false }
+        // Auto-install can finish with pinned packages still listed. Keep
+        // their count visible without blinking the glyph as if work remained.
+        return !appState.autoInstallEnabled || appState.visibleOutdatedPackages.contains { !$0.pinned }
+    }
+
+    private var showsAutoInstallIcon: Bool {
+        appState.isAutoInstalling || appState.autoInstallSucceededRecently
     }
 
     private func syncOutdatedBlink() {
@@ -451,9 +461,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func updateStatusItemIcon() {
         guard let button = statusItem.button else { return }
 
-        let icon = shouldAnimateOutdatedIndicator()
-            ? MenuBarIconComposer.layeredIcon(showT: tLayerVisible, appearance: button.effectiveAppearance)
-            : MenuBarIconComposer.fullIcon()
+        let icon: NSImage?
+        if showsAutoInstallIcon {
+            icon = MenuBarIconComposer.autoInstallIcon()
+        } else if shouldAnimateOutdatedIndicator() {
+            icon = MenuBarIconComposer.layeredIcon(showT: tLayerVisible, appearance: button.effectiveAppearance)
+        } else {
+            icon = MenuBarIconComposer.fullIcon()
+        }
         icon?.accessibilityDescription = statusItemAccessibilityDescription()
         button.image = icon
     }
@@ -464,6 +479,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let sync = appState.syncActivity
 
         var parts: [String] = []
+        if appState.isAutoInstalling {
+            parts.append(String(localized: "Installing updates automatically…"))
+        } else if appState.autoInstallSucceededRecently {
+            parts.append(String(localized: "Automatically updated packages"))
+        }
         if outdated > 0, badgePreferences.showOutdated {
             parts.append(String(format: String(localized: "%lld outdated packages"), outdated))
         }
@@ -487,7 +507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // signal survives without animation. CVE and sync keep compact text
         // badges beside the glyph.
         var parts: [String] = []
-        if shouldShowOutdatedIndicator(), !shouldAnimateOutdatedIndicator() {
+        if !showsAutoInstallIcon, shouldShowOutdatedIndicator(), !shouldAnimateOutdatedIndicator() {
             parts.append("\(appState.outdatedCount)↑")
         }
         if cve > 0, badgePreferences.showCVE { parts.append("\(cve)⚠") }
@@ -545,20 +565,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     /// `togglePopover` so the notification actions and the quick menu can open
     /// it without going through a click.
     private func presentPopover(from button: NSStatusBarButton) {
+        let anchor = button.window?.convertToScreen(button.convert(button.bounds, to: nil))
+        let bottom = button.window?.screen?.visibleFrame.minY
+        // AppKit adds the arrow and frame around the content size. Leave
+        // room for both so it keeps the popover anchored above the report.
+        let availableHeight = if let anchor, let bottom {
+            max(1, floor(anchor.minY - bottom - 32))
+        } else {
+            Self.popoverSize.height
+        }
+        let baseHeight = min(Self.popoverSize.height, availableHeight * 0.85)
+        let reportHeightLimit = availableHeight - baseHeight
+        let presentationID = UUID()
+        popoverPresentationID = presentationID
         let controller = NSHostingController(
-            rootView: LocalizedContent { [appState, scheduler, badgePreferences] in
+            rootView: LocalizedContent { [weak self, appState, scheduler, badgePreferences] in
                 PopoverView(
                     appState: appState,
                     scheduler: scheduler,
-                    badgePreferences: badgePreferences
+                    badgePreferences: badgePreferences,
+                    autoInstallReportHeightLimit: reportHeightLimit,
+                    onAutoInstallReportHeightChange: { [weak self] height in
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.popover.isShown,
+                                  self.popoverPresentationID == presentationID else { return }
+                            let size = NSSize(width: Self.popoverSize.width, height: baseHeight + min(height, reportHeightLimit))
+                            if self.popover.contentSize != size { self.popover.contentSize = size }
+                        }
+                    }
                 )
             }
         )
+        controller.sizingOptions = []
         controller.view.appearance = appearancePreferences.mode.appearance
         hostingController = controller
         popover.contentViewController = controller
+        popover.contentSize = NSSize(width: Self.popoverSize.width, height: baseHeight)
 
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        Task { await appState.refreshServices() }
         // Arranca la caducidad del banner: mientras el popover está
         // cerrado el aviso espera en vez de expirar sin que nadie lo vea.
         appState.popoverVisible = true

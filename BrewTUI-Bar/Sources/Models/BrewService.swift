@@ -1,6 +1,6 @@
 import Foundation
 
-struct BrewService: Identifiable, Codable, Sendable {
+struct BrewService: Identifiable, Codable, Sendable, Equatable {
     var id: String { name }
     let name: String
     let status: String

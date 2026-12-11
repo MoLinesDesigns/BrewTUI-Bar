@@ -5,6 +5,31 @@ import AppKit
 
 @MainActor
 struct MenuBarIconComposerTests {
+    @Test func autoInstallTintsTheEntireGlyphGreen() throws {
+        let image = try #require(MenuBarIconComposer.autoInstallIcon())
+        let source = try #require(MenuBarIconComposer.fullIcon())
+        let imageData = try #require(image.tiffRepresentation)
+        let sourceData = try #require(source.tiffRepresentation)
+        let tint = try #require(NSBitmapImageRep(data: imageData))
+        let mask = try #require(NSBitmapImageRep(data: sourceData))
+        #expect(!image.isTemplate)
+        #expect(tint.size == mask.size)
+        var opaquePixels = 0
+        var coloredPixels = 0
+        for y in 0..<tint.pixelsHigh {
+            for x in 0..<tint.pixelsWide {
+                guard let color = tint.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                      color.alphaComponent > 0.5 else { continue }
+                opaquePixels += 1
+                if color.greenComponent > color.redComponent, color.greenComponent > color.blueComponent {
+                    coloredPixels += 1
+                }
+            }
+        }
+        #expect(opaquePixels > 0)
+        #expect(opaquePixels == coloredPixels)
+    }
+
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
     func blinkingTIsOrangeAndBStaysNeutral(appearanceName: NSAppearance.Name) throws {
         let appearance = try #require(NSAppearance(named: appearanceName))

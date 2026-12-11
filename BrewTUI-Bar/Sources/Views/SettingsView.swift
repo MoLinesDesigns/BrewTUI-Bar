@@ -206,6 +206,18 @@ struct SettingsView: View {
 
             Toggle("Confirm before upgrading all packages", isOn: $confirmUpgradeAll)
                 .help(String(localized: "Ask for confirmation before Upgrade All. Off by default."))
+
+            Toggle("Auto-install", isOn: Binding(
+                get: { appState.autoInstallEnabled },
+                set: { enabled in
+                    appState.autoInstallEnabled = enabled
+                    if enabled {
+                        Task { await appState.refresh() }
+                    }
+                }
+            ))
+            .disabled(!appState.canUpgrade)
+            .help(String(localized: "Automatically install available updates for your Homebrew packages."))
         }
     }
 

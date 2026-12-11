@@ -13,6 +13,7 @@ enum PackageKind: String, Codable, Sendable {
 
 struct OutdatedPackage: Identifiable, Codable, Sendable {
     var id: String { name }
+    var qualifiedName: String { "\(kind.rawValue):\(name)" }
     let name: String
     let installedVersions: [String]
     let currentVersion: String

@@ -84,8 +84,8 @@ final class StubBrewChecker: BrewChecking, @unchecked Sendable {
 /// no representation there.
 final class ScriptedUpgradeChecker: BrewChecking, @unchecked Sendable {
     var events: [BrewUpgradeEvent] = []
+    var upgradeArguments: [[String]] = []
     var outdatedResult: Result<OutdatedResponse, Error> = .success(OutdatedResponse(formulae: [], casks: []))
-
     func updateIndex() async {}
     func checkOutdated() async throws -> OutdatedResponse { try outdatedResult.get() }
     func checkServices() async throws -> [BrewService] { [] }
@@ -93,6 +93,7 @@ final class ScriptedUpgradeChecker: BrewChecking, @unchecked Sendable {
     func upgradeAll() async throws {}
 
     func streamUpgrade(packages: [String]) -> AsyncStream<BrewUpgradeEvent> {
+        upgradeArguments.append(packages)
         let scripted = events
         return AsyncStream { continuation in
             for event in scripted { continuation.yield(event) }
@@ -122,6 +123,85 @@ final class StubSecurityChecker: SecurityChecking, @unchecked Sendable {
 
 @Suite("AppState with injected BrewChecker")
 struct AppStateInjectedTests {
+    @Test @MainActor func dismissedServiceErrorReturnsAfterRecovery() async {
+        let stub = StubBrewChecker()
+        let failure = BrewService(name: "openvpn", status: "error", user: nil, file: nil, exitCode: 1)
+        let state = AppState(checker: stub)
+        stub.servicesResult = .success([failure])
+        await state.refreshServices()
+
+        state.dismissServiceErrors()
+        await state.refresh()
+        #expect(state.errorServices.isEmpty)
+        #expect(state.sortedServices == [failure])
+
+        stub.servicesResult = .success([])
+        await state.refreshServices()
+        stub.servicesResult = .success([failure])
+        await state.refreshServices()
+        #expect(state.errorServices == [failure])
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func automaticUpdatesRecordResultsAndExpireTheBadge(succeed: Bool) async throws {
+        let suite = "BrewTUIBar.AutoInstallTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let checker = ScriptedUpgradeChecker()
+        checker.outdatedResult = .success(OutdatedResponse(
+            formulae: [
+                OutdatedPackage(name: "git", installedVersions: ["1"], currentVersion: "2", pinned: true),
+                OutdatedPackage(name: "wget", installedVersions: ["1"], currentVersion: "2")
+            ],
+            casks: [OutdatedPackage(name: "example", installedVersions: ["1"], currentVersion: "2", kind: .cask)]
+        ))
+        checker.events = succeed ? [.success] : [
+            .packageStage(name: "example", stage: .failed("already installed")),
+            .success
+        ]
+        let ignored = IgnoredPackages(defaults: defaults)
+        ignored.ignoreAlways("wget")
+        let state = AppState(
+            checker: checker, ignoredPackages: ignored, defaults: defaults,
+            autoInstallBadgeDuration: .milliseconds(25)
+        )
+        await state.refresh()
+        #expect(checker.upgradeArguments.isEmpty)
+        state.autoInstallEnabled = true
+        #expect(AppState(checker: checker, defaults: defaults).autoInstallEnabled)
+
+        let (updates, continuation) = AsyncStream<(running: Bool, green: Bool)>.makeStream()
+        state.onRefreshComplete = { [weak state] in
+            guard let state else { return }
+            continuation.yield((state.isAutoInstalling, state.autoInstallSucceededRecently))
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(2))
+            continuation.finish()
+        }
+        defer { timeout.cancel() }
+
+        await state.refresh()
+        var frames = updates.makeAsyncIterator()
+        var sawRunning = false
+        var sawGreenAfterFinish = false
+        // The callback also runs for regular refreshes. Wait for the distinct
+        // start and end transitions from the automatic run.
+        while let frame = await frames.next() {
+            if frame.running { sawRunning = true }
+            guard sawRunning, !frame.running else { continue }
+            if frame.green { sawGreenAfterFinish = true }
+            if !succeed || (sawGreenAfterFinish && !frame.green) { break }
+        }
+        #expect(sawRunning)
+        #expect(sawGreenAfterFinish == succeed)
+        #expect(state.autoInstallSucceededRecently == false)
+        #expect(state.installProgress == nil)
+        #expect(checker.upgradeArguments == [["--cask", "example"]])
+        #expect(state.automaticallyUpdatedPackages.map(\.name) == (succeed ? ["example"] : []))
+        #expect(state.autoInstallFailures.isEmpty == succeed)
+    }
+
     @Test("refresh populates outdated and services from the injected checker")
     @MainActor func refreshHydratesFromChecker() async {
         let stub = StubBrewChecker()

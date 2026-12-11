@@ -9,6 +9,10 @@ enum MenuBarIconComposer {
         templateImage(named: "MenuBarIcon")
     }
 
+    static func autoInstallIcon() -> NSImage? {
+        fullIcon().map { tintedImage($0, color: .systemGreen) }
+    }
+
     /// Keep B legible on the menu bar while the optional T blinks in orange.
     static func layeredIcon(showT: Bool, appearance: NSAppearance) -> NSImage? {
         guard let b = templateImage(named: "MenuBarIconB"),

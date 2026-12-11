@@ -13,6 +13,9 @@ final class AppState {
     var isLoading = false
     var error: String?
     var servicesError: String?
+    private var serviceCheckGeneration = 0
+    private var dismissedServiceErrors: [String: BrewService] = [:]
+    private var dismissedServicesCheckError: String?
     private(set) var installationSnapshot: InventoryService.InstallationSnapshot?
 
     func isPackageInstalled(_ name: String, kind: PackageKind) -> Bool {
@@ -30,6 +33,16 @@ final class AppState {
     }
     var canUpgrade = true
     var onRefreshComplete: (() -> Void)?
+
+    static let autoInstallBadgeDuration: Duration = .seconds(360)
+    var autoInstallEnabled: Bool {
+        didSet { defaults.set(autoInstallEnabled, forKey: "autoInstallEnabled") }
+    }
+    private(set) var isAutoInstalling = false
+    private(set) var autoInstallSucceededRecently = false
+    private(set) var automaticallyUpdatedPackages: [OutdatedPackage] = []
+    private(set) var autoInstallFailures: [String] = []
+    private var autoInstallBadgeTask: Task<Void, Never>?
     /// Hook that AppDelegate installs to open the package detail window. Lives
     /// here — next to `onRefreshComplete` — instead of being threaded through
     /// PopoverView → OutdatedListView as a closure parameter: the row that
@@ -182,13 +195,20 @@ final class AppState {
     private var pendingCoalescedForce = false
 
     private let checker: any BrewChecking
+    private let defaults: UserDefaults
+    private let autoInstallBadgeDuration: Duration
 
     init(
         checker: any BrewChecking = BrewChecker(),
-        ignoredPackages: IgnoredPackages = IgnoredPackages()
+        ignoredPackages: IgnoredPackages = IgnoredPackages(),
+        defaults: UserDefaults = .standard,
+        autoInstallBadgeDuration: Duration = AppState.autoInstallBadgeDuration
     ) {
         self.checker = checker
         self.ignoredPackages = ignoredPackages
+        self.defaults = defaults
+        self.autoInstallBadgeDuration = autoInstallBadgeDuration
+        self.autoInstallEnabled = defaults.bool(forKey: "autoInstallEnabled")
     }
 
     /// What the user actually sees: everything brew reported minus the
@@ -204,7 +224,19 @@ final class AppState {
 
     var outdatedCount: Int { visibleOutdatedPackages.count }
     var ignoredCount: Int { ignoredOutdatedPackages.count }
-    var errorServices: [BrewService] { services.filter(\.hasError) }
+    var errorServices: [BrewService] {
+        services.filter { $0.hasError && dismissedServiceErrors[$0.name] != $0 }
+    }
+    var visibleServicesCheckError: String? {
+        servicesError == dismissedServicesCheckError ? nil : servicesError
+    }
+
+    func dismissServiceErrors() {
+        for service in errorServices {
+            dismissedServiceErrors[service.name] = service
+        }
+        dismissedServicesCheckError = servicesError
+    }
     /// Services sorted for the manager window: errors first, then running,
     /// then everything else alphabetically.
     var sortedServices: [BrewService] {
@@ -229,6 +261,8 @@ final class AppState {
     }
 
     func refresh(force: Bool = false) async {
+        // The automatic batch refreshes once after its last brew command.
+        guard !isAutoInstalling else { return }
         guard force || !isLoading else { return }
 
         if let running = refreshTask {
@@ -252,6 +286,12 @@ final class AppState {
                 pendingCoalescedForce = false
                 await performRefresh()
             }
+            if error == nil, autoInstallEnabled, canUpgrade, upgradeWorker == nil {
+                let packages = visibleOutdatedPackages.filter { !$0.pinned }
+                if !packages.isEmpty {
+                    startUpgradeWorkerIfNeeded(automaticallyUpgrading: packages)
+                }
+            }
         }
         await refreshTask?.value
     }
@@ -270,7 +310,7 @@ final class AppState {
         await checker.updateIndex()
 
         async let outdatedResult = checker.checkOutdated()
-        async let servicesResult = checker.checkServices()
+        async let servicesRefresh: Void = refreshServices()
 
         do {
             let result = try await outdatedResult
@@ -282,13 +322,7 @@ final class AppState {
             self.error = error.localizedDescription
         }
 
-        do {
-            services = try await servicesResult
-            servicesError = nil
-        } catch {
-            appStateLogger.error("Services check failed: \(error.localizedDescription, privacy: .public)")
-            servicesError = error.localizedDescription
-        }
+        await servicesRefresh
     }
 
     func updateCVEAlerts(_ alerts: [CVEAlert]) {
@@ -443,11 +477,21 @@ final class AppState {
     /// `brew update` first, which takes tens of seconds — far too slow as
     /// feedback for a button the user just pressed.
     func refreshServices() async {
+        serviceCheckGeneration += 1
+        let generation = serviceCheckGeneration
         do {
-            services = try await checker.checkServices()
+            let result = try await checker.checkServices()
+            guard generation == serviceCheckGeneration else { return }
+            dismissedServiceErrors = dismissedServiceErrors.filter { _, dismissed in
+                result.contains(dismissed)
+            }
+            services = result
             servicesError = nil
+            dismissedServicesCheckError = nil
         } catch {
+            guard generation == serviceCheckGeneration else { return }
             appStateLogger.error("Services refresh failed: \(error.localizedDescription, privacy: .public)")
+            if servicesError != error.localizedDescription { dismissedServicesCheckError = nil }
             servicesError = error.localizedDescription
         }
     }
@@ -639,7 +683,7 @@ final class AppState {
     /// cada petición corre su `runUpgradeStream` completo (incluido el refresh
     /// final) antes de sacar la siguiente, así que los modales se encadenan sin
     /// solaparse.
-    private func startUpgradeWorkerIfNeeded() {
+    private func startUpgradeWorkerIfNeeded(automaticallyUpgrading packages: [OutdatedPackage] = []) {
         guard upgradeWorker == nil else { return }
         completedInCurrentRun = []
         // Cleared per queue run, not per request: chained requests each used to
@@ -650,6 +694,9 @@ final class AppState {
         upgradeNeedsTerminal = false
         upgradeWorker = Task { @MainActor in
             defer { upgradeWorker = nil }
+            if !packages.isEmpty {
+                await runAutoInstall(packages)
+            }
             while !upgradeQueue.isEmpty {
                 let request = upgradeQueue.removeFirst()
                 inFlightSeeds = request.seeds
@@ -668,6 +715,56 @@ final class AppState {
             // whole batch in the banner, which now waits for the popover.
             finishQueueRun()
         }
+    }
+
+    private func runAutoInstall(_ packages: [OutdatedPackage]) async {
+        guard autoInstallEnabled, canUpgrade else { return }
+        let candidates = packages.filter { isPackageInstalled($0.name, kind: $0.kind) }
+        guard !candidates.isEmpty else { return }
+        automaticallyUpdatedPackages = []
+        autoInstallFailures = []
+        isAutoInstalling = true
+        onRefreshComplete?()
+
+        for package in candidates {
+            guard autoInstallEnabled, canUpgrade, !Task.isCancelled else { break }
+            guard !ignoredPackages.isIgnored(package),
+                  isPackageInstalled(package.name, kind: package.kind) else { continue }
+            let flag = package.kind == .cask ? "--cask" : "--formula"
+            var succeeded = false
+            var failure: String?
+            for await event in checker.streamUpgrade(packages: [flag, package.name]) {
+                switch event {
+                case .success:
+                    succeeded = true
+                case .failure(let reason), .packageStage(_, .failed(let reason)):
+                    failure = reason
+                default:
+                    break
+                }
+            }
+            if succeeded, failure == nil {
+                automaticallyUpdatedPackages.append(package)
+            } else {
+                let reason = failure ?? String(localized: "Homebrew did not perform any upgrade")
+                autoInstallFailures.append("\(package.name): \(reason)")
+            }
+        }
+
+        if autoInstallFailures.isEmpty, !automaticallyUpdatedPackages.isEmpty {
+            autoInstallBadgeTask?.cancel()
+            autoInstallSucceededRecently = true
+            autoInstallBadgeTask = Task { [weak self, autoInstallBadgeDuration] in
+                try? await Task.sleep(for: autoInstallBadgeDuration, clock: .continuous)
+                guard !Task.isCancelled, let self else { return }
+                self.autoInstallSucceededRecently = false
+                self.onRefreshComplete?()
+            }
+        }
+        isAutoInstalling = false
+        onRefreshComplete?()
+
+        await refresh(force: true)
     }
 
     /// Closes out a drained queue: reports what got upgraded in the banner and,

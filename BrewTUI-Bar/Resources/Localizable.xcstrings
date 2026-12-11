@@ -1,6 +1,108 @@
 {
   "sourceLanguage" : "es",
   "strings" : {
+    "Updates that could not be installed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updates that could not be installed"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualizaciones que no se han podido instalar"
+          }
+        }
+      }
+    },
+    "Installing updates automatically…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installing updates automatically…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalando actualizaciones automáticamente…"
+          }
+        }
+      }
+    },
+    "Dismiss service errors": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss service errors"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descartar errores de servicios"
+          }
+        }
+      }
+    },
+    "Automatically updated packages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically updated packages"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paquetes actualizados automáticamente"
+          }
+        }
+      }
+    },
+    "Automatically install available updates for your Homebrew packages.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically install available updates for your Homebrew packages."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instala automáticamente las actualizaciones disponibles para tus paquetes de Homebrew."
+          }
+        }
+      }
+    },
+    "Auto-install": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-install"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalación automática"
+          }
+        }
+      }
+    },
     "%@. %@": {
       "extractionState": "manual",
       "localizations": {
